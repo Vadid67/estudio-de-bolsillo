@@ -11,9 +11,13 @@ export interface Project {
   mix: MixSettings;
   nudgeMs: number;
   calibrated: number | null;
+  /** Segundo en el que entra cada frase de la letra. */
+  marks: number[];
+  /** La base que suena es la versión sin voz. */
+  voiceless: boolean;
 }
 
-export const EMPTY_PROJECT: Project = { title: '', artist: '', lyrics: '', mix: DEFAULT_MIX, nudgeMs: 0, calibrated: null };
+export const EMPTY_PROJECT: Project = { title: '', artist: '', lyrics: '', mix: DEFAULT_MIX, nudgeMs: 0, calibrated: null, marks: [], voiceless: false };
 
 export interface BaseFile {
   name: string;
@@ -53,12 +57,15 @@ const get = <T>(key: string) => run<T | undefined>('readonly', (s) => s.get(key)
 export const saveProject = (project: Project) => put('proyecto', project);
 export const saveBase = (base: BaseFile | null) => put('base', base);
 export const saveTakes = (takes: Take[]) => put('tomas', takes);
+/** La canción ya sin voz, para no tener que volver a quitársela. */
+export const saveKaraoke = (file: BaseFile | null) => put('karaoke', file);
 
-export async function loadSession(): Promise<{ project: Project; base: BaseFile | null; takes: Take[] }> {
-  const [project, base, takes] = await Promise.all([get<Project>('proyecto'), get<BaseFile | null>('base'), get<Take[]>('tomas')]);
+export async function loadSession(): Promise<{ project: Project; base: BaseFile | null; karaoke: BaseFile | null; takes: Take[] }> {
+  const [project, base, takes, karaoke] = await Promise.all([get<Project>('proyecto'), get<BaseFile | null>('base'), get<Take[]>('tomas'), get<BaseFile | null>('karaoke')]);
   return {
     project: { ...EMPTY_PROJECT, ...project, mix: { ...DEFAULT_MIX, ...project?.mix } },
     base: base ?? null,
+    karaoke: karaoke ?? null,
     takes: takes ?? [],
   };
 }

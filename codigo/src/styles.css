@@ -588,3 +588,64 @@ dialog ol {
 .toast.show {
   opacity: 1;
 }
+
+/* ───── Karaoke ───── */
+
+.progress {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  font-size: 0.95rem;
+}
+
+progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--amber);
+}
+
+.booth-lyrics.marked {
+  white-space: normal;
+}
+
+.booth-lyrics p,
+.marker-lines p {
+  margin: 0 0 0.35em;
+  opacity: 0.45;
+}
+
+.booth-lyrics p.now,
+.marker-lines p.now {
+  opacity: 1;
+  color: var(--amber);
+}
+
+.booth-lyrics p.sung,
+.marker-lines p.sung {
+  opacity: 0.25;
+}
+
+.marker-lines {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  text-align: center;
+  font-size: clamp(1.3rem, 6vw, 2.1rem);
+  font-weight: 600;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.tap {
+  flex-direction: column;
+  align-self: center;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  font-size: 1.6rem;
+}
+
+.tap small {
+  color: inherit;
+  font-size: 0.85rem;
+}

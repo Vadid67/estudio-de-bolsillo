@@ -1,12 +1,20 @@
 /** El estudio por dentro: la sesión, grabar, escuchar, cuadrar y sacar la canción. */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { autoGain, clickSignal, findDelay, musicLevel, peakOf } from './lib/dsp';
+import { autoGain, clickSignal, encodeWav, findDelay, musicLevel, peakOf } from './lib/dsp';
+import { Cancelled, karaoke, type Progress, type Task } from './lib/karaoke';
+import { lyricLines } from './lib/lyrics';
 import { createMix, GRAPH_DELAY, playFrom, songLength, type Mix, type Playback, type Take } from './lib/mix';
 import { inputLatency, openMic, startCapture, type Capture } from './lib/recorder';
 import { decodeBase, renderSong, safeName, type Format } from './lib/song';
-import { clearSession, EMPTY_PROJECT, loadSession, saveBase, saveProject, saveTakes, type Project } from './lib/store';
+import { clearSession, EMPTY_PROJECT, loadSession, saveBase, saveKaraoke, saveProject, saveTakes, type Project } from './lib/store';
 
-export type Phase = 'idle' | 'playing' | 'countdown' | 'recording' | 'calibrating' | 'rendering' | 'loading';
+export type Phase = 'idle' | 'playing' | 'countdown' | 'recording' | 'calibrating' | 'rendering' | 'loading' | 'karaoke' | 'marking';
+
+/** La canción tal como se eligió y la misma sin voz. */
+export interface Versions {
+  original: Base;
+  voiceless: Base;
+}
 
 export interface Base {
   name: string;
@@ -61,6 +69,11 @@ export function useStudio(notify: (text: string) => void) {
   const [restored, setRestored] = useState(false);
   /** La última toma grabada ahora mismo (no las recuperadas). */
   const [newTake, setNewTake] = useState('');
+  const [versions, setVersions] = useState<Versions | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [marking, setMarking] = useState<number[]>([]);
+  const taskRef = useRef<Task | null>(null);
+  const markingRef = useRef<{ marks: number[]; time: () => number } | null>(null);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const playRef = useRef<{ mix: Mix; playback: Playback } | null>(null);
@@ -112,8 +125,14 @@ export function useStudio(notify: (text: string) => void) {
         // Se recalcula el volumen: las tomas grabadas antes también se benefician.
         setTakes(saved.takes.map((t) => ({ ...t, gain: autoGain(t.samples, t.sampleRate) })));
         if (saved.base) {
-          const buffer = await decodeBase(new OfflineAudioContext(2, 1, 48000), saved.base.data, saved.base.name);
-          if (alive) setBase(openBase(saved.base.name, buffer));
+          const open = async (file: { name: string; data: Blob }) => openBase(file.name, await decodeBase(new OfflineAudioContext(2, 1, 48000), file.data, file.name));
+          const original = await open(saved.base);
+          const voiceless = saved.karaoke ? await open({ ...saved.karaoke, name: saved.karaoke.name }).catch(() => null) : null;
+          if (alive) {
+            const both = voiceless ? { original, voiceless: { ...voiceless, name: original.name } } : null;
+            setVersions(both);
+            setBase(both && saved.project.voiceless ? both.voiceless : original);
+          }
         }
         if (alive && (saved.base || saved.takes.length)) notify('He recuperado lo que tenías a medias.');
       })
@@ -200,7 +219,7 @@ export function useStudio(notify: (text: string) => void) {
   useEffect(() => {
     if (phaseRef.current === 'playing') void play(stateRef.current.position);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [takes, project.nudgeMs, project.calibrated]);
+  }, [takes, project.nudgeMs, project.calibrated, base]);
 
   // ───────── Grabar ─────────
   const stopRecording = useCallback(async () => {
@@ -361,6 +380,7 @@ export function useStudio(notify: (text: string) => void) {
     try {
       const buffer = await decodeBase(new OfflineAudioContext(2, 1, 48000), file, file.name);
       setBase(openBase(file.name, buffer));
+      forgetKaraoke();
       setPosition(0);
       if (stateRef.current.takes.some((t) => t.on)) {
         setTakes((list) => list.map((t) => ({ ...t, on: false })));
@@ -376,9 +396,101 @@ export function useStudio(notify: (text: string) => void) {
     }
   };
 
+  /** La versión sin voz y las marcas de la letra son de una canción concreta. */
+  const forgetKaraoke = () => {
+    setVersions(null);
+    setProject((p) => ({ ...p, voiceless: false, marks: [] }));
+    void saveKaraoke(null).catch(saveFailed);
+  };
+
+  // ───────── Karaoke: quitar la voz ─────────
+  const removeVoice = async () => {
+    if (phaseRef.current === 'playing') stopPlaying();
+    const current = stateRef.current.base;
+    if (phaseRef.current !== 'idle' || !current) return;
+    go('karaoke');
+    awake(true);
+    try {
+      const task = karaoke(current.buffer, setProgress);
+      taskRef.current = task;
+      const buffer = await task.result;
+      const voiceless = openBase(current.name, buffer);
+      setVersions({ original: current, voiceless });
+      setBase(voiceless);
+      setProject((p) => ({ ...p, voiceless: true }));
+      notify('Listo: ya puedes cantar tú. Con «Original» vuelves a oír al cantante.');
+      const wav = encodeWav([buffer.getChannelData(0), buffer.getChannelData(1)], buffer.sampleRate);
+      void saveKaraoke({ name: 'sin-voz.wav', data: new Blob([wav], { type: 'audio/wav' }) }).catch(saveFailed);
+    } catch (e) {
+      if (!(e instanceof Cancelled)) notify(message(e));
+    } finally {
+      taskRef.current = null;
+      setProgress(null);
+      awake(false);
+      go('idle');
+    }
+  };
+
+  const cancelVoice = () => taskRef.current?.cancel();
+
+  const showVoiceless = (on: boolean) => {
+    if (!versions || (phaseRef.current !== 'idle' && phaseRef.current !== 'playing')) return;
+    setBase(on ? versions.voiceless : versions.original);
+    setProject((p) => ({ ...p, voiceless: on }));
+  };
+
+  // ───────── Marcar la letra ─────────
+  const stopMarking = useCallback(() => {
+    const current = markingRef.current;
+    if (!current) return;
+    markingRef.current = null;
+    clearTimer();
+    stopSound();
+    awake(false);
+    if (current.marks.length) setProject((p) => ({ ...p, marks: current.marks }));
+    setPosition(0);
+    go('idle');
+  }, [go]);
+
+  const startMarking = async () => {
+    if (phaseRef.current === 'playing') stopPlaying();
+    const s = stateRef.current;
+    if (phaseRef.current !== 'idle' || !s.base || !lyricLines(s.project.lyrics).length) return;
+    go('marking');
+    audioSession('playback');
+    const ctx = await audio();
+    const mix = createMix(ctx, s.project.mix);
+    const when = ctx.currentTime + 0.4;
+    const playback = playFrom(ctx, mix, { base: s.base.buffer, baseLevel: s.base.level, takes: [], calibrated: null, nudgeMs: 0, position: 0, when });
+    playRef.current = { mix, playback };
+    // Lo que se está oyendo ahora mismo (el altavoz va un poco por detrás del reloj).
+    const time = () => Math.max(0, ctx.currentTime - when - GRAPH_DELAY - (ctx.outputLatency || 0));
+    markingRef.current = { marks: [], time };
+    setMarking([]);
+    setPosition(0);
+    awake(true);
+    const total = s.base.buffer.duration;
+    timerRef.current = window.setInterval(() => {
+      setPosition(time());
+      if (time() >= total) stopMarking();
+    }, 50);
+  };
+
+  const mark = () => {
+    const current = markingRef.current;
+    if (!current) return;
+    // Se descuenta lo que tarda el dedo en reaccionar.
+    current.marks.push(Math.max(0, current.time() - 0.12));
+    setMarking([...current.marks]);
+    if (current.marks.length >= lyricLines(stateRef.current.project.lyrics).length) stopMarking();
+  };
+
+  const clearMarks = () => setProject((p) => ({ ...p, marks: [] }));
+
   const removeBase = () => {
     if (phaseRef.current === 'playing') stopPlaying();
     setBase(null);
+    forgetKaraoke();
     setPosition(0);
     void saveBase(null).catch(saveFailed);
   };
@@ -421,6 +533,7 @@ export function useStudio(notify: (text: string) => void) {
     if (phaseRef.current === 'playing') stopPlaying();
     if (phaseRef.current !== 'idle') return;
     setBase(null);
+    setVersions(null);
     setTakes([]);
     setProject((p) => ({ ...EMPTY_PROJECT, artist: p.artist, calibrated: p.calibrated, mix: p.mix }));
     setPosition(0);
@@ -445,6 +558,16 @@ export function useStudio(notify: (text: string) => void) {
     song,
     restored,
     newTake,
+    versions,
+    progress,
+    marking,
+    removeVoice,
+    cancelVoice,
+    showVoiceless,
+    startMarking,
+    mark,
+    stopMarking,
+    clearMarks,
     play,
     stop: stopPlaying,
     seek,

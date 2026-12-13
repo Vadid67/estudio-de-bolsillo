@@ -28,8 +28,8 @@ export default defineConfig({
   base: './',
   plugins: [react(), ffmpegCore()],
   // ffmpeg.wasm crea su worker con new URL(..., import.meta.url): no hay que preempaquetarlo.
-  optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
-  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'] },
+  worker: { format: 'iife' },
   server: { port: 5181, strictPort: true },
   preview: { port: 4181, strictPort: true },
   build: { chunkSizeWarningLimit: 800 },

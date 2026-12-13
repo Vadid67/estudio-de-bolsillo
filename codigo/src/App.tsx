@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatTime, peaks } from './lib/dsp';
+import { DOWNLOAD_MB } from './lib/karaoke';
+import { currentLine, lyricLines } from './lib/lyrics';
 import { EFFECTS, takeDelay, takeWindow, type Take } from './lib/mix';
 import { FORMATS } from './lib/song';
 import { useStudio, type Studio } from './useStudio';
@@ -124,13 +126,21 @@ function Booth({ studio }: { studio: Studio }) {
   const { phase, count, level, position, base, project, stopRecording } = studio;
   const lyrics = useRef<HTMLDivElement>(null);
   const total = base?.buffer.duration ?? 0;
+  const lines = lyricLines(project.lyrics);
+  const marked = project.marks.length > 0 && lines.length > 0;
+  const line = marked ? currentLine(project.marks, position) : -1;
 
   useEffect(() => {
     const el = lyrics.current;
-    if (!el || !total || phase !== 'recording') return;
+    if (!el || !total || marked || phase !== 'recording') return;
     // La letra avanza al ritmo de la canción, con la línea que toca hacia el centro.
     el.scrollTop = (position / total) * el.scrollHeight - el.clientHeight * 0.45;
-  }, [position, total, phase]);
+  }, [position, total, phase, marked]);
+
+  // Con la letra marcada, la frase que toca queda en el centro.
+  useEffect(() => {
+    if (marked) lyrics.current?.children[Math.max(0, line)]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [marked, line]);
 
   return (
     <div className="booth" role="dialog" aria-modal="true" aria-label="Grabando">
@@ -146,12 +156,53 @@ function Booth({ studio }: { studio: Studio }) {
         <i style={{ width: `${Math.min(100, Math.sqrt(level) * 100)}%` }} className={level > 0.95 ? 'hot' : ''} />
       </div>
       {phase === 'countdown' && <div className="count">{count}</div>}
-      <div className="booth-lyrics" ref={lyrics}>
-        {project.lyrics.trim() ? project.lyrics : phase === 'recording' ? '¡Canta!' : ''}
+      <div className={marked ? 'booth-lyrics marked' : 'booth-lyrics'} ref={lyrics}>
+        {marked
+          ? lines.map((text, i) => (
+              <p key={i} className={i === line ? 'now' : i < line ? 'sung' : ''}>
+                {text}
+              </p>
+            ))
+          : project.lyrics.trim()
+            ? project.lyrics
+            : phase === 'recording'
+              ? '¡Canta!'
+              : ''}
       </div>
       {level > 0.95 && <p className="booth-warn">Demasiado fuerte: aléjate un poco del micrófono.</p>}
       <button className="stop" onClick={() => void stopRecording()}>
         <span /> {phase === 'recording' ? 'Parar' : 'Cancelar'}
+      </button>
+    </div>
+  );
+}
+
+/** Suena la canción y se toca «¡Ahora!» cada vez que empieza una frase. */
+function Marker({ studio }: { studio: Studio }) {
+  const { project, marking, position, base, mark, stopMarking } = studio;
+  const lines = lyricLines(project.lyrics);
+  const next = marking.length;
+  return (
+    <div className="booth" role="dialog" aria-modal="true" aria-label="Marcar la letra">
+      <div className="booth-top">
+        Marca cuándo entra cada frase
+        <span className="booth-time">
+          {formatTime(position)} / {formatTime(base?.buffer.duration ?? 0)}
+        </span>
+      </div>
+      <div className="marker-lines">
+        <p className="sung">{lines[next - 1] ?? ' '}</p>
+        <p className="now">{lines[next] ?? ''}</p>
+        <p>{lines[next + 1] ?? ' '}</p>
+      </div>
+      <button className="primary tap" onClick={mark}>
+        ¡Ahora!
+        <small>
+          {next + 1} de {lines.length}
+        </small>
+      </button>
+      <button className="stop" onClick={stopMarking}>
+        Terminar
       </button>
     </div>
   );
@@ -217,6 +268,9 @@ function Help({ onClose }: { onClose: () => void }) {
           <b>Elige la base</b>: la música sobre la que vas a cantar (MP3, M4A, WAV… o un vídeo). Si no tienes, puedes grabar solo tu voz.
         </li>
         <li>
+          ¿La canción lleva cantante? Pulsa <b>Quitar la voz</b>. Y si marcas la letra, se ilumina sola mientras cantas.
+        </li>
+        <li>
           <b>Ponte auriculares</b> y pulsa el botón rojo. Cuenta tres y canta. Mejor con cable: con Bluetooth la voz llega tarde y algunos móviles bajan la calidad.
         </li>
         <li>
@@ -247,7 +301,8 @@ export function App() {
   }, []);
 
   const studio = useStudio(notify);
-  const { base, takes, project, setProject, phase, position, length, format, setFormat, song, step, monitorTakes, setMonitorTakes } = studio;
+  const { base, takes, project, setProject, phase, position, length, format, setFormat, song, step, monitorTakes, setMonitorTakes, versions, progress } = studio;
+  const lines = lyricLines(project.lyrics);
   const [help, setHelp] = useState(false);
   const [mixer, setMixer] = useState(false);
   // Al terminar de grabar, los volúmenes salen solos junto al botón de escuchar.
@@ -265,22 +320,24 @@ export function App() {
       if ((e.target as HTMLElement).closest('input, textarea, select, button, dialog')) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        if (inBooth) void studio.stopRecording();
+        if (phase === 'marking') studio.mark();
+        else if (inBooth) void studio.stopRecording();
         else if (phase === 'playing') studio.stop();
         else if (phase === 'idle') void studio.play();
       }
       if (e.key === 'Escape' && inBooth) void studio.stopRecording();
+      if (e.key === 'Escape' && phase === 'marking') studio.stopMarking();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
 
   useEffect(() => {
-    if (!inBooth) return;
+    if (!inBooth && phase !== 'karaoke') return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [inBooth]);
+  }, [inBooth, phase]);
 
   const canShare = useMemo(() => {
     if (!song) return false;
@@ -332,7 +389,7 @@ export function App() {
                 e.target.value = '';
               }}
             />
-            {base ? (
+            {base && (
               <div className="file">
                 <div>
                   <b>{base.name}</b>
@@ -345,6 +402,33 @@ export function App() {
                   Quitar
                 </button>
               </div>
+            )}
+            {base && phase === 'karaoke' ? (
+              <div className="progress" role="status">
+                <span>
+                  {progress?.step === 'separate' ? 'Quitando la voz' : 'Descargando el separador de voz'}… {Math.round((progress?.fraction ?? 0) * 100)} %
+                </span>
+                <progress max={1} value={progress?.fraction ?? 0} />
+                <button onClick={studio.cancelVoice}>Cancelar</button>
+              </div>
+            ) : base && versions ? (
+              <div className="chips" role="radiogroup" aria-label="Versión de la canción">
+                <button role="radio" aria-checked={project.voiceless} className={project.voiceless ? 'chip on' : 'chip'} disabled={busy} onClick={() => studio.showVoiceless(true)}>
+                  <b>Sin voz</b>
+                  <small>Para cantar tú</small>
+                </button>
+                <button role="radio" aria-checked={!project.voiceless} className={project.voiceless ? 'chip' : 'chip on'} disabled={busy} onClick={() => studio.showVoiceless(false)}>
+                  <b>Original</b>
+                  <small>Con su cantante</small>
+                </button>
+              </div>
+            ) : base ? (
+              <>
+                <button className="primary" onClick={() => void studio.removeVoice()} disabled={busy}>
+                  <Icon name="mic" /> Quitar la voz (karaoke)
+                </button>
+                <p className="hint">La primera vez descarga {DOWNLOAD_MB} MB, mejor con wifi. Tu canción no sale del aparato.</p>
+              </>
             ) : (
               <>
                 <button className="pick" onClick={() => fileInput.current?.click()} disabled={busy}>
@@ -364,8 +448,27 @@ export function App() {
             </p>
             <label className="field">
               <span>Tu letra (la verás mientras grabas)</span>
-              <textarea rows={5} value={project.lyrics} placeholder="Pega o escribe aquí la letra" onChange={(e) => setProject((p) => ({ ...p, lyrics: e.target.value }))} />
+              <textarea rows={5} value={project.lyrics} placeholder="Pega o escribe aquí la letra, una frase por línea" onChange={(e) => setProject((p) => ({ ...p, lyrics: e.target.value }))} />
             </label>
+            {base && lines.length > 0 && (
+              <>
+                <div className="pair">
+                  <button onClick={() => void studio.startMarking()} disabled={busy}>
+                    {project.marks.length ? 'Volver a marcar' : 'Marcar la letra (karaoke)'}
+                  </button>
+                  {project.marks.length > 0 && (
+                    <button onClick={studio.clearMarks} disabled={busy}>
+                      Borrar las marcas
+                    </button>
+                  )}
+                </div>
+                <p className="hint">
+                  {project.marks.length
+                    ? `Marcadas ${Math.min(project.marks.length, lines.length)} de ${lines.length} frases: se iluminarán mientras cantas.`
+                    : 'Suena la canción y tocas «¡Ahora!» al empezar cada frase. Luego la letra se ilumina sola mientras cantas.'}
+                </p>
+              </>
+            )}
           </section>
 
           {takes.length > 0 && (
@@ -519,6 +622,7 @@ export function App() {
       </footer>
 
       {inBooth && <Booth studio={studio} />}
+      {phase === 'marking' && <Marker studio={studio} />}
       {help && <Help onClose={() => setHelp(false)} />}
       <div className={toast ? 'toast show' : 'toast'} role="status">
         {toast}

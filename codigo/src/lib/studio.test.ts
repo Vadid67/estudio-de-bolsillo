@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { autoGain, clickSignal, encodeWav, findDelay, formatTime, impulse, loudRms, musicLevel, MUSIC_TARGET, peakOf, peaks, VOICE_TARGET } from './dsp';
+import { currentLine, lyricLines } from './lyrics';
 import { songLength, takeDelay, takeWindow, type Take } from './mix';
+import { createFft, removeVocals } from './separate';
 
 const SR = 48000;
 
@@ -129,5 +131,53 @@ describe('niveles y archivos', () => {
     expect(Array.from(a.slice(0, 20))).toEqual(Array.from(b.slice(0, 20)));
     expect(Math.abs(a[a.length - 1])).toBeLessThan(0.001);
     expect(formatTime(125.9)).toBe('2:05');
+  });
+});
+
+describe('karaoke', () => {
+  it('la transformada va y vuelve sin perder nada y encuentra el tono', () => {
+    const n = 4096;
+    const fft = createFft(n);
+    const re = Float64Array.from({ length: n }, (_, i) => Math.cos((2 * Math.PI * 64 * i) / n));
+    const im = new Float64Array(n);
+    const original = re.slice();
+    fft(re, im, false);
+    expect(Math.hypot(re[64], im[64])).toBeCloseTo(n / 2, 3);
+    expect(Math.hypot(re[65], im[65])).toBeCloseTo(0, 3);
+    fft(re, im, true);
+    for (const i of [0, 1, 1000, 4095]) expect(re[i]).toBeCloseTo(original[i], 6);
+  });
+
+  // Un tono de 1 kHz, más largo que un trozo del modelo (12 s), para pasar por dos.
+  const song = Float32Array.from({ length: 44100 * 13 }, (_, i) => Math.sin((2 * Math.PI * 1000 * i) / 44100) * 0.5);
+  const fake = (share: number) => async (input: Float32Array) => ({
+    vocals: input.map((v) => v * share),
+    accompaniment: input.map((v) => v * (1 - share)),
+  });
+
+  it('si el modelo dice que todo es música, devuelve la canción igual, del principio al final', async () => {
+    const steps: number[] = [];
+    const [left, right] = await removeVocals([song], fake(0), (f) => steps.push(f));
+    expect(left.length).toBe(song.length);
+    let worst = 0;
+    for (let i = 0; i < song.length; i++) worst = Math.max(worst, Math.abs(left[i] - song[i]), Math.abs(right[i] - song[i]));
+    expect(worst).toBeLessThan(0.001);
+    expect(steps.at(-1)).toBe(1);
+    expect(steps.length).toBe(2);
+  });
+
+  it('quita lo que el modelo señala como voz', async () => {
+    const [left] = await removeVocals([song], fake(1));
+    expect(Math.max(...left.slice(5000, 100000))).toBeLessThan(0.001);
+    const [half] = await removeVocals([song], fake(0.5));
+    expect(half[44100 + 11]).toBeCloseTo(song[44100 + 11] * 0.5, 3);
+  });
+
+  it('parte la letra en frases y sabe cuál toca', () => {
+    expect(lyricLines(' uno \n\n dos \n')).toEqual(['uno', 'dos']);
+    expect(currentLine([2, 6], 1)).toBe(-1);
+    expect(currentLine([2, 6], 1.8)).toBe(0);
+    expect(currentLine([2, 6], 7)).toBe(1);
+    expect(currentLine([], 7)).toBe(-1);
   });
 });
