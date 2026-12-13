@@ -1,0 +1,5 @@
+node_modules/
+dist/
+public/ffmpeg/
+*.log
+Estudio de Bolsillo.html

@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import { autoGain, clickSignal, encodeWav, findDelay, formatTime, impulse, loudRms, peakOf, peaks } from './dsp';
+import { songLength, takeDelay, takeWindow, type Take } from './mix';
+
+const SR = 48000;
+
+/** Grabación inventada: los clics vuelven `delay` segundos más tarde, con ruido de fondo. */
+function echoedClicks(delay: number, times: number[], level = 0.4, noise = 0.002) {
+  const click = clickSignal(SR);
+  const rec = new Float32Array(SR * 6);
+  let x = 7;
+  for (let i = 0; i < rec.length; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    rec[i] = (x / 2147483648 - 0.5) * 2 * noise;
+  }
+  for (const t of times) {
+    const at = Math.round((t + delay) * SR);
+    for (let i = 0; i < click.length; i++) rec[at + i] += click[i] * level;
+  }
+  return rec;
+}
+
+describe('medir el retraso', () => {
+  const times = [0.4, 1.3, 2.1, 3, 3.8, 4.7];
+
+  it('encuentra el retraso con el que vuelven los clics', () => {
+    for (const delay of [0.012, 0.085, 0.31]) {
+      expect(findDelay(echoedClicks(delay, times), SR, times)).toBeCloseTo(delay, 3);
+    }
+  });
+
+  it('no se inventa nada si el micrófono no los oye', () => {
+    expect(findDelay(echoedClicks(0.1, times, 0, 0.002), SR, times)).toBeNull();
+    expect(findDelay(echoedClicks(0.1, times, 0, 0.3), SR, times)).toBeNull();
+    expect(findDelay(new Float32Array(SR * 6), SR, times)).toBeNull();
+  });
+});
+
+const take = (seconds: number, extra: Partial<Take> = {}): Take => ({
+  id: 'a',
+  name: 'Toma 1',
+  samples: new Float32Array(Math.round(seconds * SR)),
+  sampleRate: SR,
+  zero: SR / 2,
+  startAt: 0,
+  latency: 0.1,
+  gain: 1,
+  on: true,
+  ...extra,
+});
+
+describe('cuadrar las tomas', () => {
+  it('quita el retraso medido, o el estimado, más el ajuste fino', () => {
+    expect(takeDelay(take(1), null, 0)).toBeCloseTo(0.1);
+    expect(takeDelay(take(1), 0.25, -50)).toBeCloseTo(0.2);
+  });
+
+  it('salta lo grabado antes de la canción y el retraso', () => {
+    const w = takeWindow(take(10.5), 0.1);
+    expect(w.from).toBe(0);
+    expect(w.offset).toBeCloseTo(0.6);
+    expect(w.duration).toBeCloseTo(9.9);
+  });
+
+  it('respeta el punto de la canción donde se empezó', () => {
+    expect(takeWindow(take(5, { startAt: 42 }), 0.1).from).toBe(42);
+  });
+
+  it('si el ajuste pide más de lo grabado antes, retrasa la entrada', () => {
+    const w = takeWindow(take(5), -0.8);
+    expect(w.offset).toBe(0);
+    expect(w.from).toBeCloseTo(0.3);
+  });
+
+  it('la canción dura lo que la base, o más si la voz sigue', () => {
+    expect(songLength(100, [take(10.5)], null, 0)).toBe(100);
+    expect(songLength(5, [take(10.5, { startAt: 2 })], null, 0)).toBeCloseTo(11.9);
+    expect(songLength(5, [take(10.5, { on: false })], null, 0)).toBe(5);
+    expect(songLength(0, [take(10.5)], null, 0)).toBeCloseTo(9.9);
+  });
+});
+
+describe('niveles y archivos', () => {
+  const tone = (level: number) => Float32Array.from({ length: SR }, (_, i) => Math.sin((2 * Math.PI * 220 * i) / SR) * level);
+
+  it('sube una voz floja sin pasarse y baja una fuerte', () => {
+    expect(autoGain(tone(0.05), SR)).toBeCloseTo(0.14 / (0.05 / Math.SQRT2), 1);
+    expect(autoGain(tone(0.9), SR)).toBeCloseTo(0.5, 2);
+    expect(autoGain(tone(0.002), SR)).toBe(8);
+    expect(autoGain(new Float32Array(SR), SR)).toBe(1);
+  });
+
+  it('no cuenta los silencios al medir el volumen', () => {
+    const half = new Float32Array(SR * 2);
+    half.set(tone(0.5), 0);
+    expect(loudRms(half, SR)).toBeCloseTo(0.5 / Math.SQRT2, 2);
+  });
+
+  it('escribe un WAV de 16 bits correcto', () => {
+    const wav = encodeWav([Float32Array.of(0, 1, -1), Float32Array.of(0.5, -2, 2)], 44100);
+    const v = new DataView(wav.buffer);
+    expect(String.fromCharCode(...wav.slice(0, 4))).toBe('RIFF');
+    expect(v.getUint32(24, true)).toBe(44100);
+    expect(v.getUint16(22, true)).toBe(2);
+    expect(v.getUint32(40, true)).toBe(12);
+    expect([v.getInt16(44, true), v.getInt16(46, true), v.getInt16(48, true), v.getInt16(50, true)]).toEqual([0, 16384, 32767, -32768]);
+  });
+
+  it('dibuja la onda y da la misma reverberación cada vez', () => {
+    expect(peaks(Float32Array.of(0, 0.5, -1, 0.25), 2)).toEqual([0.5, 1]);
+    expect(peakOf([Float32Array.of(0.1, -0.7)])).toBeCloseTo(0.7);
+    const [a] = impulse(SR, 0.1, 2);
+    const [b] = impulse(SR, 0.1, 2);
+    expect(Array.from(a.slice(0, 20))).toEqual(Array.from(b.slice(0, 20)));
+    expect(Math.abs(a[a.length - 1])).toBeLessThan(0.001);
+    expect(formatTime(125.9)).toBe('2:05');
+  });
+});
