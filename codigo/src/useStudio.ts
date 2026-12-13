@@ -1,6 +1,6 @@
 /** El estudio por dentro: la sesión, grabar, escuchar, cuadrar y sacar la canción. */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { autoGain, clickSignal, findDelay, peakOf } from './lib/dsp';
+import { autoGain, clickSignal, findDelay, musicLevel, peakOf } from './lib/dsp';
 import { createMix, GRAPH_DELAY, playFrom, songLength, type Mix, type Playback, type Take } from './lib/mix';
 import { inputLatency, openMic, startCapture, type Capture } from './lib/recorder';
 import { decodeBase, renderSong, safeName, type Format } from './lib/song';
@@ -11,6 +11,8 @@ export type Phase = 'idle' | 'playing' | 'countdown' | 'recording' | 'calibratin
 export interface Base {
   name: string;
   buffer: AudioBuffer;
+  /** Ajuste automático de volumen para que no tape la voz. */
+  level: number;
 }
 
 export interface Song {
@@ -40,6 +42,8 @@ function beep(ctx: AudioContext, when: number, frequency: number) {
 }
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+const openBase = (name: string, buffer: AudioBuffer): Base => ({ name, buffer, level: musicLevel(buffer.getChannelData(0), buffer.sampleRate) });
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function useStudio(notify: (text: string) => void) {
@@ -55,6 +59,8 @@ export function useStudio(notify: (text: string) => void) {
   const [step, setStep] = useState('');
   const [song, setSong] = useState<Song | null>(null);
   const [restored, setRestored] = useState(false);
+  /** La última toma grabada ahora mismo (no las recuperadas). */
+  const [newTake, setNewTake] = useState('');
 
   const ctxRef = useRef<AudioContext | null>(null);
   const playRef = useRef<{ mix: Mix; playback: Playback } | null>(null);
@@ -103,10 +109,11 @@ export function useStudio(notify: (text: string) => void) {
       .then(async (saved) => {
         if (!alive) return;
         setProject(saved.project);
-        setTakes(saved.takes);
+        // Se recalcula el volumen: las tomas grabadas antes también se benefician.
+        setTakes(saved.takes.map((t) => ({ ...t, gain: autoGain(t.samples, t.sampleRate) })));
         if (saved.base) {
           const buffer = await decodeBase(new OfflineAudioContext(2, 1, 48000), saved.base.data, saved.base.name);
-          if (alive) setBase({ name: saved.base.name, buffer });
+          if (alive) setBase(openBase(saved.base.name, buffer));
         }
         if (alive && (saved.base || saved.takes.length)) notify('He recuperado lo que tenías a medias.');
       })
@@ -169,7 +176,7 @@ export function useStudio(notify: (text: string) => void) {
     const start = from >= total - 0.3 ? 0 : from;
     const mix = createMix(ctx, s.project.mix);
     const when = ctx.currentTime + 0.08;
-    const playback = playFrom(ctx, mix, { base: s.base?.buffer ?? null, takes: s.takes, calibrated: s.project.calibrated, nudgeMs: s.project.nudgeMs, position: start, when });
+    const playback = playFrom(ctx, mix, { base: s.base?.buffer ?? null, baseLevel: s.base?.level ?? 1, takes: s.takes, calibrated: s.project.calibrated, nudgeMs: s.project.nudgeMs, position: start, when });
     playRef.current = { mix, playback };
     setPosition(start);
     go('playing');
@@ -224,10 +231,12 @@ export function useStudio(notify: (text: string) => void) {
     if (peakOf([samples]) < 0.004) return notify('No ha entrado sonido por el micrófono: revisa que sea el bueno y que no esté silenciado.');
 
     const heard = stateRef.current.monitorTakes;
+    const id = `${Date.now()}`;
+    setNewTake(id);
     setTakes((list) => {
       const number = list.reduce((m, t) => Math.max(m, Number(/\d+/.exec(t.name)?.[0] ?? 0)), 0) + 1;
       const take: Take = {
-        id: `${Date.now()}-${number}`,
+        id: `${id}-${number}`,
         name: `Toma ${number}`,
         samples,
         sampleRate: ctx.sampleRate,
@@ -240,7 +249,7 @@ export function useStudio(notify: (text: string) => void) {
       // Si estaba oyendo las otras mientras cantaba (coros), siguen sonando; si no, manda la nueva.
       return [...list.map((t) => (heard ? t : { ...t, on: false })), take];
     });
-    notify('Toma guardada. Pulsa «Escuchar».');
+    notify('Toma guardada. Escúchala y ajusta el volumen de tu voz y de la música.');
   }, [go, notify]);
 
   const record = async () => {
@@ -264,6 +273,7 @@ export function useStudio(notify: (text: string) => void) {
       const mix = createMix(ctx, s.project.mix);
       const playback = playFrom(ctx, mix, {
         base: s.base?.buffer ?? null,
+        baseLevel: s.base?.level ?? 1,
         takes: s.monitorTakes ? s.takes : [],
         calibrated: s.project.calibrated,
         nudgeMs: s.project.nudgeMs,
@@ -350,7 +360,7 @@ export function useStudio(notify: (text: string) => void) {
     go('loading');
     try {
       const buffer = await decodeBase(new OfflineAudioContext(2, 1, 48000), file, file.name);
-      setBase({ name: file.name, buffer });
+      setBase(openBase(file.name, buffer));
       setPosition(0);
       if (stateRef.current.takes.some((t) => t.on)) {
         setTakes((list) => list.map((t) => ({ ...t, on: false })));
@@ -385,6 +395,7 @@ export function useStudio(notify: (text: string) => void) {
       const blob = await renderSong(
         {
           base: s.base?.buffer ?? null,
+          baseLevel: s.base?.level ?? 1,
           takes: s.takes,
           mix: s.project.mix,
           calibrated: s.project.calibrated,
@@ -433,6 +444,7 @@ export function useStudio(notify: (text: string) => void) {
     step,
     song,
     restored,
+    newTake,
     play,
     stop: stopPlaying,
     seek,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoGain, clickSignal, encodeWav, findDelay, formatTime, impulse, loudRms, peakOf, peaks } from './dsp';
+import { autoGain, clickSignal, encodeWav, findDelay, formatTime, impulse, loudRms, musicLevel, MUSIC_TARGET, peakOf, peaks, VOICE_TARGET } from './dsp';
 import { songLength, takeDelay, takeWindow, type Take } from './mix';
 
 const SR = 48000;
@@ -84,10 +84,25 @@ describe('niveles y archivos', () => {
   const tone = (level: number) => Float32Array.from({ length: SR }, (_, i) => Math.sin((2 * Math.PI * 220 * i) / SR) * level);
 
   it('sube una voz floja sin pasarse y baja una fuerte', () => {
-    expect(autoGain(tone(0.05), SR)).toBeCloseTo(0.14 / (0.05 / Math.SQRT2), 1);
-    expect(autoGain(tone(0.9), SR)).toBeCloseTo(0.5, 2);
-    expect(autoGain(tone(0.002), SR)).toBe(8);
+    expect(autoGain(tone(0.05), SR)).toBeCloseTo(VOICE_TARGET / (0.05 / Math.SQRT2), 1);
+    expect(autoGain(tone(0.008), SR)).toBeGreaterThan(15);
+    expect(autoGain(tone(0.6), SR)).toBeCloseTo(VOICE_TARGET / (0.6 / Math.SQRT2), 2);
+    expect(autoGain(tone(0.99), SR)).toBe(0.2);
+    expect(autoGain(tone(0.002), SR)).toBe(30);
     expect(autoGain(new Float32Array(SR), SR)).toBe(1);
+  });
+
+  it('baja la música que viene muy alta y deja la que ya está bien', () => {
+    expect(musicLevel(tone(0.9), SR)).toBeCloseTo(MUSIC_TARGET / (0.9 / Math.SQRT2), 2);
+    expect(musicLevel(tone(MUSIC_TARGET * Math.SQRT2), SR)).toBeCloseTo(1, 1);
+    expect(musicLevel(tone(0.01), SR)).toBe(1.5);
+    expect(musicLevel(new Float32Array(SR), SR)).toBe(1);
+  });
+
+  it('cantar solo un trozo de la toma no cambia cuánto se sube la voz', () => {
+    const soloEstribillo = new Float32Array(SR * 20).map((_, i) => ((i % 7) - 3) * 0.0002);
+    soloEstribillo.set(tone(0.05), SR * 5);
+    expect(autoGain(soloEstribillo, SR)).toBeCloseTo(autoGain(tone(0.05), SR), 0);
   });
 
   it('no cuenta los silencios al medir el volumen', () => {

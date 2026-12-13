@@ -170,6 +170,8 @@ export interface Playback {
 
 export interface PlayOptions {
   base: AudioBuffer | null;
+  /** Ajuste automático de la música (ver musicLevel). */
+  baseLevel: number;
   takes: Take[];
   calibrated: number | null;
   nudgeMs: number;
@@ -192,7 +194,12 @@ export function playFrom(ctx: BaseAudioContext, mix: Mix, opts: PlayOptions): Pl
     return src;
   };
   const { base, position, when } = opts;
-  if (base && position < base.duration) start(base, mix.baseIn, when + COMPRESSOR_DELAY, position);
+  if (base && position < base.duration) {
+    const level = ctx.createGain();
+    level.gain.value = opts.baseLevel;
+    level.connect(mix.baseIn);
+    start(base, level, when + COMPRESSOR_DELAY, position);
+  }
 
   for (const take of opts.takes) {
     if (!take.on || !take.samples.length) continue;

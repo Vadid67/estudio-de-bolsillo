@@ -12,6 +12,7 @@ const PATHS: Record<string, string> = {
   back: 'M6 5h2.4v14H6zM20 5v14L9.5 12z',
   mic: 'M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15zm6-3.5a6 6 0 0 1-12 0H4a8 8 0 0 0 7 7.9V22h2v-2.6a8 8 0 0 0 7-7.9z',
   trash: 'M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z',
+  volume: 'M4 6h9v2H4zm13 0h3v2h-3zm-3-2h2v6h-2zM4 16h3v2H4zm7 0h9v2h-9zm-3-2h2v6H8z',
   help: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 16h-2v-2h2zm1.6-6.6-.9.9c-.7.7-.9 1.2-.9 2.2h-1.8v-.5c0-1 .3-1.8 1-2.5l1.2-1.2c.4-.3.6-.8.6-1.3a1.8 1.8 0 0 0-3.6 0H8.4a3.6 3.6 0 0 1 7.2 0c0 .9-.4 1.8-1 2.4z',
 };
 
@@ -166,6 +167,18 @@ function Slider({ label, value, min, max, step, onChange, show, disabled }: { la
   );
 }
 
+/** Los dos volúmenes: cuánto se oye tu voz y cuánto la música. */
+function Volumes({ studio }: { studio: Studio }) {
+  const { project, setProject } = studio;
+  const set = (patch: Partial<typeof project.mix>) => setProject((p) => ({ ...p, mix: { ...p.mix, ...patch } }));
+  return (
+    <>
+      <Slider label="Volumen de tu voz" min={0} max={3} step={0.05} value={project.mix.voice} show={`${Math.round(project.mix.voice * 100)} %`} onChange={(voice) => set({ voice })} />
+      <Slider label="Volumen de la música" min={0} max={1.5} step={0.05} value={project.mix.base} show={`${Math.round(project.mix.base * 100)} %`} onChange={(base) => set({ base })} />
+    </>
+  );
+}
+
 function TakeRow({ take, studio }: { take: Take; studio: Studio }) {
   const seconds = (take.samples.length - take.zero) / take.sampleRate;
   return (
@@ -207,7 +220,7 @@ function Help({ onClose }: { onClose: () => void }) {
           <b>Ponte auriculares</b> y pulsa el botón rojo. Cuenta tres y canta. Mejor con cable: con Bluetooth la voz llega tarde y algunos móviles bajan la calidad.
         </li>
         <li>
-          <b>Escucha y mezcla</b>: volumen de la voz y de la base, y el efecto que te guste.
+          <b>Escucha y mezcla</b>: el botón de los mandos, junto a «Escuchar», sube tu voz o baja la música. Luego elige el efecto que te guste.
         </li>
         <li>
           Si la voz suena <b>adelantada o atrasada</b>, pulsa «Cuadrar solo» (sin auriculares, o con uno pegado al micrófono) o mueve «Ajuste de la voz».
@@ -236,6 +249,11 @@ export function App() {
   const studio = useStudio(notify);
   const { base, takes, project, setProject, phase, position, length, format, setFormat, song, step, monitorTakes, setMonitorTakes } = studio;
   const [help, setHelp] = useState(false);
+  const [mixer, setMixer] = useState(false);
+  // Al terminar de grabar, los volúmenes salen solos junto al botón de escuchar.
+  useEffect(() => {
+    if (studio.newTake) setMixer(true);
+  }, [studio.newTake]);
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const inBooth = phase === 'countdown' || phase === 'recording';
@@ -371,8 +389,7 @@ export function App() {
             <h2>
               <em>3</em> La mezcla
             </h2>
-            <Slider label="Tu voz" min={0} max={2} step={0.05} value={project.mix.voice} show={`${Math.round(project.mix.voice * 100)} %`} onChange={(voice) => setMix({ voice })} />
-            <Slider label="La base" min={0} max={1.5} step={0.05} value={project.mix.base} show={`${Math.round(project.mix.base * 100)} %`} onChange={(v) => setMix({ base: v })} />
+            <Volumes studio={studio} />
             <div className="chips" role="radiogroup" aria-label="Efecto de la voz">
               {EFFECTS.map((e) => (
                 <button key={e.id} role="radio" aria-checked={project.mix.effect === e.id} className={project.mix.effect === e.id ? 'chip on' : 'chip'} onClick={() => setMix({ effect: e.id })}>
@@ -476,6 +493,12 @@ export function App() {
       </main>
 
       <footer className="transport">
+        {mixer && (
+          <div className="mixer">
+            <Volumes studio={studio} />
+            <button onClick={() => setMixer(false)}>Listo</button>
+          </div>
+        )}
         <Timeline studio={studio} />
         <div className="controls">
           <span className="time">{formatTime(position)}</span>
@@ -487,6 +510,9 @@ export function App() {
           </button>
           <button className="round" onClick={() => (phase === 'playing' ? studio.stop() : void studio.play())} disabled={busy || !length} aria-label={phase === 'playing' ? 'Pausa' : 'Escuchar'}>
             <Icon name={phase === 'playing' ? 'pause' : 'play'} />
+          </button>
+          <button className={mixer ? 'round on' : 'round'} onClick={() => setMixer((v) => !v)} aria-label="Volumen de la voz y de la música" aria-expanded={mixer}>
+            <Icon name="volume" />
           </button>
           <span className="time">{formatTime(length)}</span>
         </div>

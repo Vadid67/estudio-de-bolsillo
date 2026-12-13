@@ -35,6 +35,7 @@ export const FORMATS: { id: Format; name: string; hint: string; mime: string }[]
 
 export interface SongOptions {
   base: AudioBuffer | null;
+  baseLevel: number;
   takes: Take[];
   mix: MixSettings;
   calibrated: number | null;
@@ -58,7 +59,7 @@ export async function renderSong(opts: SongOptions, onStep: (text: string) => vo
   onStep('Mezclando…');
   const ctx = new OfflineAudioContext(2, length + skip, rate);
   const mix = createMix(ctx, opts.mix);
-  playFrom(ctx, mix, { base: opts.base, takes: opts.takes, calibrated: opts.calibrated, nudgeMs: opts.nudgeMs, position: 0, when: 0 });
+  playFrom(ctx, mix, { base: opts.base, baseLevel: opts.baseLevel, takes: opts.takes, calibrated: opts.calibrated, nudgeMs: opts.nudgeMs, position: 0, when: 0 });
   const rendered = await ctx.startRendering();
 
   const channels = [0, 1].map((c) => rendered.getChannelData(c).slice(skip));

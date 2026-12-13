@@ -47,7 +47,7 @@ export function peakOf(channels: Float32Array[]): number {
   return peak;
 }
 
-/** Volumen (RMS) de las partes en las que hay sonido: los silencios no cuentan. */
+/** Volumen (RMS) de las partes en las que hay sonido: los silencios y el ruido de fondo no cuentan. */
 export function loudRms(samples: Float32Array, sampleRate: number): number {
   const size = Math.max(1, Math.round(sampleRate * 0.05));
   const windows: number[] = [];
@@ -58,20 +58,37 @@ export function loudRms(samples: Float32Array, sampleRate: number): number {
   }
   if (!windows.length) return 0;
   windows.sort((a, b) => b - a);
-  const top = windows.slice(0, Math.max(1, Math.ceil(windows.length * 0.3)));
-  return Math.sqrt(top.reduce((s, r) => s + r * r, 0) / top.length);
+  // «Sonando» es todo lo que se acerca a lo más fuerte (sin contar algún golpe suelto). Así da igual
+  // que en la toma se cante todo el rato o solo un estribillo.
+  const reference = windows[Math.floor(windows.length * 0.02)];
+  const active = windows.filter((r) => r >= reference * 0.2);
+  return Math.sqrt(active.reduce((s, r) => s + r * r, 0) / active.length);
+}
+
+/** Volumen al que se dejan la voz y la música antes de tocar los mandos: la voz, por delante. */
+export const VOICE_TARGET = 0.1;
+export const MUSIC_TARGET = 0.15;
+
+/**
+ * Ganancia para que la voz quede a un volumen normal. Los micrófonos de los móviles, sin el
+ * volumen automático de las llamadas, pueden grabar muy flojo: se puede subir hasta 30 veces.
+ * Los golpes sueltos los sujeta luego el limitador.
+ */
+export function autoGain(samples: Float32Array, sampleRate: number): number {
+  const rms = loudRms(samples, sampleRate);
+  if (rms < 0.0005) return 1;
+  const gain = Math.min(30, Math.max(0.2, VOICE_TARGET / rms));
+  const peak = peakOf([samples]);
+  return peak > 0 ? Math.min(gain, Math.max(1, 3 / peak)) : gain;
 }
 
 /**
- * Ganancia para que una voz grabada floja (los micrófonos sin control automático graban bajo)
- * quede a un volumen normal. Nunca baja mucho ni sube tanto como para sacar solo ruido.
+ * Cuánto bajar (o subir) la música: las canciones ya publicadas y las grabaciones de pantalla
+ * vienen mucho más fuertes que cualquier voz recién grabada.
  */
-export function autoGain(samples: Float32Array, sampleRate: number, target = 0.14): number {
+export function musicLevel(samples: Float32Array, sampleRate: number): number {
   const rms = loudRms(samples, sampleRate);
-  if (rms < 0.0005) return 1;
-  const gain = Math.min(8, Math.max(0.5, target / rms));
-  const peak = peakOf([samples]);
-  return peak > 0 ? Math.min(gain, Math.max(1, 1.4 / peak)) : gain;
+  return rms < 0.001 ? 1 : Math.min(1.5, Math.max(0.1, MUSIC_TARGET / rms));
 }
 
 /** Respuesta de una sala inventada: ruido que se apaga. Siempre igual, para que lo oído sea lo exportado. */
